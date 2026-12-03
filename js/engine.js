@@ -610,6 +610,12 @@ const MotorEntrenamiento = (() => {
         duracionMinutos: e.duracionMinutos,
         niveles: e.niveles,
         porQue: e.porQueEsteEjercicio
+      })),
+      Core: obtenerEjerciciosPorNivelYEquipamiento(db, 'Core', perfil, 4).map((e) => ({
+        nombre: e.nombre,
+        grupoMuscular: e.grupoMuscular,
+        niveles: e.niveles,
+        porQue: e.porQueEsteEjercicio
       }))
     };
 

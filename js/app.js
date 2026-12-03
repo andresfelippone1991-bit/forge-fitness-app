@@ -12,7 +12,8 @@ const AppFORGE = (() => {
     ENTRENAMIENTOS: 'entrenamientos',
     METRICAS: 'metricasCorporales',
     COACH_CHAT: 'forge_coach_chat',
-    GEMINI_KEY: 'forge_gemini_api_key'
+    GEMINI_KEY: 'forge_gemini_api_key',
+    KEEP_AWAKE: 'forge_keep_awake'
   };
 
   const DEFAULT_API_KEY = '';
@@ -70,6 +71,8 @@ const AppFORGE = (() => {
       typeof window !== 'undefined' &&
       (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true),
     offline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
+    mantenerPantallaActiva: true,
+    wakeLockActivo: false,
     descanso: {
       activo: false,
       etiqueta: 'Descanso',
@@ -158,6 +161,13 @@ const AppFORGE = (() => {
       if (rawChat) state.chatMensajes = JSON.parse(rawChat) || [];
     } catch (e) {
       state.chatMensajes = [];
+    }
+
+    try {
+      const rawWake = localStorage.getItem(STORAGE_KEYS.KEEP_AWAKE);
+      state.mantenerPantallaActiva = rawWake === null ? true : rawWake === 'true';
+    } catch (e) {
+      state.mantenerPantallaActiva = true;
     }
   }
 
@@ -485,32 +495,177 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
 
   /**
    * =========================================================================
-   * 3. TEMPORIZADOR DE DESCANSO & AUDIO
+   * 3. PANTALLA ACTIVA (WAKE LOCK), TEMPORIZADOR DE DESCANSO & AUDIO POTENTE
    * =========================================================================
    */
+  let wakeLockSentinel = null;
+  let sharedAudioCtx = null;
+
+  function obtenerAudioContext() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new Ctx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  }
+
+  function desbloquearAudio() {
+    try {
+      const ctx = obtenerAudioContext();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      // Pulso silencioso mínimo para desbloquear audio en iOS/Android
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch (e) {}
+  }
+
+  async function activarWakeLock() {
+    if (!state.mantenerPantallaActiva) return;
+    if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (wakeLockSentinel && !wakeLockSentinel.released) {
+      state.wakeLockActivo = true;
+      return;
+    }
+    try {
+      wakeLockSentinel = await navigator.wakeLock.request('screen');
+      state.wakeLockActivo = true;
+      wakeLockSentinel.addEventListener('release', () => {
+        state.wakeLockActivo = false;
+      });
+    } catch (e) {
+      state.wakeLockActivo = false;
+    }
+  }
+
+  async function liberarWakeLock() {
+    try {
+      if (wakeLockSentinel && !wakeLockSentinel.released) {
+        await wakeLockSentinel.release();
+      }
+    } catch (e) {}
+    wakeLockSentinel = null;
+    state.wakeLockActivo = false;
+  }
+
+  function inicializarWakeLockYAudio() {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+
+    activarWakeLock();
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.mantenerPantallaActiva) {
+        activarWakeLock();
+      }
+    });
+
+    const alInteractuar = () => {
+      desbloquearAudio();
+      if (state.mantenerPantallaActiva && (!wakeLockSentinel || wakeLockSentinel.released)) {
+        activarWakeLock();
+      }
+    };
+
+    window.addEventListener('pointerdown', alInteractuar, { passive: true });
+    window.addEventListener('touchstart', alInteractuar, { passive: true });
+    window.addEventListener('keydown', alInteractuar, { passive: true });
+  }
+
   function sonarAlerta(tipo = 'ok') {
     try {
-      if (navigator.vibrate) navigator.vibrate(tipo === 'fin' ? [180, 90, 180] : [50]);
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      const ctx = new Ctx();
-      const notas = tipo === 'fin' ? [523, 659, 784] : [440, 554];
+      if (navigator.vibrate) {
+        navigator.vibrate(tipo === 'fin' ? [350, 120, 350, 120, 500] : [50]);
+      }
+      const ctx = obtenerAudioContext();
+      if (!ctx) return;
+
+      const now = ctx.currentTime;
+
+      if (tipo === 'fin') {
+        // Compresor para lograr volumen alto y nítido sin distorsión en parlantes de celular
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.setValueAtTime(-10, now);
+        comp.knee.setValueAtTime(12, now);
+        comp.ratio.setValueAtTime(8, now);
+        comp.attack.setValueAtTime(0.003, now);
+        comp.release.setValueAtTime(0.15, now);
+
+        const masterGain = ctx.createGain();
+        masterGain.gain.setValueAtTime(0.9, now);
+        comp.connect(masterGain);
+        masterGain.connect(ctx.destination);
+
+        // 3 pulsos potentes ascendentes + remate final claro
+        const secuencia = [
+          { t: 0.0, f1: 880, f2: 1760, dur: 0.22 },
+          { t: 0.28, f1: 1174.66, f2: 2349.32, dur: 0.22 },
+          { t: 0.56, f1: 880, f2: 1760, dur: 0.22 },
+          { t: 0.84, f1: 1174.66, f2: 2349.32, dur: 0.22 },
+          { t: 1.14, f1: 1318.51, f2: 2637.02, dur: 0.42 }
+        ];
+
+        secuencia.forEach(({ t, f1, f2, dur }) => {
+          const oscMain = ctx.createOscillator();
+          const oscHarm = ctx.createOscillator();
+          const gMain = ctx.createGain();
+          const gHarm = ctx.createGain();
+
+          oscMain.type = 'triangle';
+          oscHarm.type = 'sine';
+          oscMain.frequency.setValueAtTime(f1, now + t);
+          oscHarm.frequency.setValueAtTime(f2, now + t);
+
+          gMain.gain.setValueAtTime(0.001, now + t);
+          gMain.gain.linearRampToValueAtTime(0.7, now + t + 0.015);
+          gMain.gain.exponentialRampToValueAtTime(0.001, now + t + dur);
+
+          gHarm.gain.setValueAtTime(0.001, now + t);
+          gHarm.gain.linearRampToValueAtTime(0.32, now + t + 0.015);
+          gHarm.gain.exponentialRampToValueAtTime(0.001, now + t + dur);
+
+          oscMain.connect(gMain);
+          oscHarm.connect(gHarm);
+          gMain.connect(comp);
+          gHarm.connect(comp);
+
+          oscMain.start(now + t);
+          oscHarm.start(now + t);
+          oscMain.stop(now + t + dur + 0.02);
+          oscHarm.stop(now + t + dur + 0.02);
+        });
+        return;
+      }
+
+      // Confirmación breve al marcar una serie
+      const notas = [523.25, 659.25];
       notas.forEach((f, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(f, ctx.currentTime + i * 0.1);
-        gain.gain.setValueAtTime(0.1, ctx.currentTime + i * 0.1);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.1 + 0.18);
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, now + i * 0.085);
+        gain.gain.setValueAtTime(0.24, now + i * 0.085);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.085 + 0.14);
         osc.connect(gain);
         gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + i * 0.1);
-        osc.stop(ctx.currentTime + i * 0.1 + 0.2);
+        osc.start(now + i * 0.085);
+        osc.stop(now + i * 0.085 + 0.16);
       });
     } catch (e) {}
   }
 
   function iniciarDescanso(segundos = 90, etiqueta = 'Descanso') {
+    desbloquearAudio();
+    if (state.mantenerPantallaActiva) activarWakeLock();
     if (state.descanso.interval) clearInterval(state.descanso.interval);
     const total = Math.max(15, Number(segundos) || 90);
     const esCardioTimer = etiqueta.toLowerCase().includes('cardio');
@@ -1097,7 +1252,9 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
               ? `<div class="p-8 rounded-2xl card-forge text-center space-y-3">
                   <p class="font-editorial italic text-lg text-sand">No quedan ejercicios en esta sesión.</p>
                 </div>`
-              : sesion.ejercicios.map((ej, ejIdx) => renderTarjetaEjercicioTitus(ej, ejIdx)).join('')
+              : sesion.ejercicios
+                  .map((ej, ejIdx) => renderTarjetaEjercicioTitus(ej, ejIdx, sesion.ejercicios.length))
+                  .join('')
           }
         </div>
 
@@ -1143,7 +1300,7 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
     `;
   }
 
-  function renderTarjetaEjercicioTitus(ej, ejIdx) {
+  function renderTarjetaEjercicioTitus(ej, ejIdx, totalEjercicios = 1) {
     const sensIdx = ej.sensacionIdx !== undefined ? ej.sensacionIdx : 2;
     const esCardio = Boolean(ej.esCardio || ej.tipo === 'cardio');
     const esSinEquipo = Boolean(ej.esPesoCorporal);
@@ -1152,11 +1309,13 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
     const minPrimerBloque = esCardio
       ? Math.max(1, Number(ej.series?.[0]?.tiempo_minutos) || Number(ej.duracionMinutos) || 15)
       : 0;
+    const puedeSubir = ejIdx > 0;
+    const puedeBajar = ejIdx < totalEjercicios - 1;
 
     return `
       <article class="rounded-2xl card-forge p-4 sm:p-5 space-y-4">
-        <!-- Cabecera: Número Romano + Nombre en Cormorant Italic + Info -->
-        <div class="flex items-start justify-between gap-3">
+        <!-- Cabecera: Número Romano + Nombre en Cormorant Italic + Orden + Info -->
+        <div class="flex items-start justify-between gap-2">
           <div class="flex items-start gap-3 min-w-0">
             <span class="w-8 h-8 rounded-full border border-gold/30 text-gold font-display text-xs flex items-center justify-center shrink-0 mt-0.5">
               ${aRomano(ejIdx)}
@@ -1180,11 +1339,29 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
               </p>
             </div>
           </div>
-          <button type="button" onclick="AppFORGE.abrirModalEjercicio(${ejIdx})"
-            class="w-8 h-8 rounded-full border hairline text-sand hover:text-gold flex items-center justify-center shrink-0"
-            title="Ver técnica, editar o eliminar">
-            <span class="material-symbols-outlined text-[16px]">more_horiz</span>
-          </button>
+          <div class="flex items-center gap-1 shrink-0">
+            ${
+              totalEjercicios > 1
+                ? `<div class="flex flex-col gap-0.5">
+                    <button type="button" onclick="AppFORGE.moverEjercicioEnSesion(${ejIdx}, -1)" ${!puedeSubir ? 'disabled' : ''}
+                      class="w-6 h-5 rounded-md border hairline text-sand hover:text-gold hover:border-gold/40 flex items-center justify-center transition disabled:opacity-25 disabled:pointer-events-none"
+                      title="Subir ejercicio">
+                      <span class="material-symbols-outlined text-[14px] leading-none">keyboard_arrow_up</span>
+                    </button>
+                    <button type="button" onclick="AppFORGE.moverEjercicioEnSesion(${ejIdx}, 1)" ${!puedeBajar ? 'disabled' : ''}
+                      class="w-6 h-5 rounded-md border hairline text-sand hover:text-gold hover:border-gold/40 flex items-center justify-center transition disabled:opacity-25 disabled:pointer-events-none"
+                      title="Bajar ejercicio">
+                      <span class="material-symbols-outlined text-[14px] leading-none">keyboard_arrow_down</span>
+                    </button>
+                  </div>`
+                : ''
+            }
+            <button type="button" onclick="AppFORGE.abrirModalEjercicio(${ejIdx})"
+              class="w-8 h-8 rounded-full border hairline text-sand hover:text-gold flex items-center justify-center shrink-0"
+              title="Ver técnica, editar o eliminar">
+              <span class="material-symbols-outlined text-[16px]">more_horiz</span>
+            </button>
+          </div>
         </div>
 
         <!-- Encabezados de columnas de series / bloques -->
@@ -2067,6 +2244,30 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
             </div>
           </div>
 
+          <div class="px-5 py-4 flex items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-medium text-ivory">Mantener pantalla encendida</div>
+              <div class="text-xs text-sand">Evita que se bloquee el celular mientras entrenás</div>
+            </div>
+            <button type="button" onclick="AppFORGE.alternarMantenerPantalla()"
+              class="w-11 h-6 rounded-full p-0.5 transition shrink-0 ${state.mantenerPantallaActiva ? 'bg-gold' : 'bg-white/15'}">
+              <div class="w-5 h-5 rounded-full bg-obsidian transition-transform ${
+                state.mantenerPantallaActiva ? 'translate-x-5' : 'translate-x-0'
+              }"></div>
+            </button>
+          </div>
+
+          <div class="px-5 py-4 flex items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-medium text-ivory">Alarma de cronómetro</div>
+              <div class="text-xs text-sand">Sonido potente + vibración al terminar descanso o cardio</div>
+            </div>
+            <button type="button" onclick="AppFORGE.probarAlarma()"
+              class="px-3.5 py-1.5 rounded-full btn-ghost font-mono text-[10px] uppercase tracking-wider shrink-0">
+              Probar
+            </button>
+          </div>
+
           <div class="px-5 py-4 flex items-center justify-between">
             <div>
               <div class="text-sm font-medium text-ivory">Semana de descarga (Deload)</div>
@@ -2152,10 +2353,14 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
   }
 
   function abrirModalEjercicio(ejIdx) {
-    const ej = obtenerSesionActual()?.ejercicios?.[ejIdx];
+    const sesion = obtenerSesionActual();
+    const ej = sesion?.ejercicios?.[ejIdx];
     if (!ej) return;
     const esCardio = Boolean(ej.esCardio || ej.tipo === 'cardio');
     const badgeCardio = esCardio ? obtenerBadgeCardio(ej.intensidadCardio || 'medio') : null;
+    const totalEj = sesion.ejercicios.length;
+    const puedeSubir = ejIdx > 0;
+    const puedeBajar = ejIdx < totalEj - 1;
 
     abrirModalHTML(`
       <div class="space-y-5">
@@ -2205,8 +2410,26 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
           </div>
         </div>
 
+        <!-- Cambiar orden en la sesión -->
+        ${
+          totalEj > 1
+            ? `<div class="grid grid-cols-2 gap-2 pt-3 border-t hairline">
+                <button type="button" onclick="AppFORGE.moverEjercicioEnSesion(${ejIdx}, -1, true)" ${!puedeSubir ? 'disabled' : ''}
+                  class="py-2.5 px-2 rounded-xl card-forge hover:border-gold/50 text-ivory font-mono text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 transition disabled:opacity-35 disabled:pointer-events-none">
+                  <span class="material-symbols-outlined text-[15px] text-gold">arrow_upward</span>
+                  <span>Subir orden</span>
+                </button>
+                <button type="button" onclick="AppFORGE.moverEjercicioEnSesion(${ejIdx}, 1, true)" ${!puedeBajar ? 'disabled' : ''}
+                  class="py-2.5 px-2 rounded-xl card-forge hover:border-gold/50 text-ivory font-mono text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 transition disabled:opacity-35 disabled:pointer-events-none">
+                  <span class="material-symbols-outlined text-[15px] text-gold">arrow_downward</span>
+                  <span>Bajar orden</span>
+                </button>
+              </div>`
+            : ''
+        }
+
         <!-- Acciones directas sobre el ejercicio -->
-        <div class="pt-3 border-t hairline grid grid-cols-3 gap-2">
+        <div class="${totalEj > 1 ? 'pt-1' : 'pt-3 border-t hairline'} grid grid-cols-3 gap-2">
           <button type="button" onclick="AppFORGE.abrirModalEditarEjercicio(${ejIdx})"
             class="py-2.5 px-2 rounded-xl card-forge hover:border-gold/50 text-ivory font-mono text-[10px] uppercase tracking-wider flex items-center justify-center gap-1 transition">
             <span class="material-symbols-outlined text-[15px] text-gold">edit</span>
@@ -2917,6 +3140,27 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
     cerrarModal();
     renderizar();
     mostrarToastRecalibro('EJERCICIO EDITADO', `${ej.nombre} actualizado. Podés analizar tus ajustes.`);
+  }
+
+  function moverEjercicioEnSesion(ejIdx, delta, desdeModal = false) {
+    const sesion = obtenerSesionActual();
+    const lista = sesion?.ejercicios;
+    if (!lista || lista.length < 2) return;
+    const destino = ejIdx + delta;
+    if (destino < 0 || destino >= lista.length) return;
+
+    const [movido] = lista.splice(ejIdx, 1);
+    lista.splice(destino, 0, movido);
+    lista.forEach((e, idx) => {
+      e.orden = idx + 1;
+    });
+
+    sesion.modificadaPorUsuario = true;
+    guardarUserPlan(state.userPlan);
+    renderizar();
+    if (desdeModal) {
+      abrirModalEjercicio(destino);
+    }
   }
 
   function eliminarEjercicioDeSesion(ejIdx) {
@@ -3926,6 +4170,32 @@ Consulta del atleta: "${pregunta}"`;
     renderizar();
   }
 
+  async function alternarMantenerPantalla() {
+    state.mantenerPantallaActiva = !state.mantenerPantallaActiva;
+    try {
+      localStorage.setItem(STORAGE_KEYS.KEEP_AWAKE, String(state.mantenerPantallaActiva));
+    } catch (e) {}
+
+    if (state.mantenerPantallaActiva) {
+      await activarWakeLock();
+    } else {
+      await liberarWakeLock();
+    }
+    renderizar();
+    mostrarToastRecalibro(
+      state.mantenerPantallaActiva ? 'PANTALLA ACTIVA' : 'BLOQUEO NORMAL',
+      state.mantenerPantallaActiva
+        ? 'La pantalla permanecerá encendida mientras usás FORGE.'
+        : 'Tu celular volverá a bloquearse según su configuración.'
+    );
+  }
+
+  function probarAlarma() {
+    desbloquearAudio();
+    sonarAlerta('fin');
+    mostrarToastRecalibro('ALARMA DE PRUEBA', 'Así sonará cuando termine tu descanso o bloque de cardio.');
+  }
+
   async function alternarDeload() {
     state.modoDeload = !state.modoDeload;
     await rehidratarPlanGuardado();
@@ -4061,6 +4331,7 @@ Consulta del atleta: "${pregunta}"`;
     }
 
     cargarLocalStorage();
+    inicializarWakeLockYAudio();
 
     if (!state.userProfile) {
       state.vista = 'onboarding';
@@ -4139,6 +4410,7 @@ Consulta del atleta: "${pregunta}"`;
     guardarEjercicioPropio,
     abrirModalEditarEjercicio,
     guardarEdicionEjercicio,
+    moverEjercicioEnSesion,
     eliminarEjercicioDeSesion,
     analizarRutinaModificadaConCoach,
     optimizarOrdenYDescansos,
@@ -4158,6 +4430,8 @@ Consulta del atleta: "${pregunta}"`;
     cerrarModal,
     eliminarSesion,
     cambiarPasoDisco,
+    alternarMantenerPantalla,
+    probarAlarma,
     alternarDeload,
     exportarJSON,
     restaurarDemo,
