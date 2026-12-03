@@ -5,7 +5,7 @@
  * - Nunca cachea llamadas dinámicas a /api/ ni endpoints de Gemini IA
  */
 
-const CACHE_NAME = 'forge-pwa-v2';
+const CACHE_NAME = 'forge-pwa-v3';
 
 const APP_SHELL = [
   './',

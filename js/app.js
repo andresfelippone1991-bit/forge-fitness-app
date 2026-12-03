@@ -1954,7 +1954,19 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
         ),
       0
     );
-    const ultimaMet = state.metricasCorporales[state.metricasCorporales.length - 1];
+    const metricasOrdenadas = [...state.metricasCorporales]
+      .filter((m) => Number(m?.pesoCorporalKg) > 0)
+      .sort((a, b) => new Date(a.fecha) - new Date(b.fecha));
+    const ultimaMet = metricasOrdenadas[metricasOrdenadas.length - 1];
+    const primeraMet = metricasOrdenadas[0];
+    const deltaPeso =
+      ultimaMet && primeraMet && metricasOrdenadas.length >= 2
+        ? +(Number(ultimaMet.pesoCorporalKg) - Number(primeraMet.pesoCorporalKg)).toFixed(1)
+        : null;
+    const puntosPeso = metricasOrdenadas.slice(-10).map((m) => ({
+      fecha: (m.fecha || '').slice(5),
+      valor: Number(m.pesoCorporalKg)
+    }));
 
     const nombresDisponibles = Array.from(
       new Set(state.entrenamientos.flatMap((s) => (s.ejercicios || []).map((e) => e.nombre)).filter(Boolean))
@@ -2039,18 +2051,46 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
         ${renderCurvaDorada(puntos, modoGrafico)}
       </section>
 
-      <!-- Peso corporal -->
-      <section class="p-5 rounded-2xl card-forge flex items-center justify-between">
-        <div>
-          <div class="font-mono text-[10px] uppercase tracking-[0.18em] text-sand">Peso corporal</div>
-          <div class="font-display text-2xl font-bold text-ivory mt-1">
-            ${ultimaMet ? `${ultimaMet.pesoCorporalKg} kg` : 'Sin registrar'}
+      <!-- Peso corporal con gráfico de seguimiento -->
+      <section class="p-5 rounded-2xl card-forge space-y-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <div class="font-display text-xs uppercase tracking-[0.18em] text-ivory">Peso corporal</div>
+            <div class="flex items-baseline gap-2.5 mt-1">
+              <div class="font-display text-2xl font-bold text-gold-metallic leading-none">
+                ${ultimaMet ? `${Number(ultimaMet.pesoCorporalKg).toFixed(1)} kg` : 'Sin registrar'}
+              </div>
+              ${
+                deltaPeso !== null
+                  ? `<span class="px-2 py-0.5 rounded-full font-mono text-[10px] border ${
+                      deltaPeso === 0
+                        ? 'hairline text-sand'
+                        : 'border-gold/35 bg-gold/10 text-gold-hi'
+                    }">${deltaPeso > 0 ? `+${deltaPeso}` : deltaPeso} kg</span>`
+                  : ''
+              }
+            </div>
+            ${
+              ultimaMet?.porcentajeGrasa
+                ? `<div class="font-mono text-[10px] text-sand mt-1">Grasa corporal: ${ultimaMet.porcentajeGrasa}% · ${ultimaMet.fecha}</div>`
+                : ultimaMet
+                ? `<div class="font-mono text-[10px] text-sand mt-1">Último registro: ${ultimaMet.fecha} · ${metricasOrdenadas.length} ${
+                    metricasOrdenadas.length === 1 ? 'registro' : 'registros'
+                  }</div>`
+                : `<div class="font-editorial italic text-sm text-sand mt-0.5">Seguí la evolución de tu peso en el tiempo</div>`
+            }
           </div>
+          <button type="button" onclick="AppFORGE.abrirModalBiometria()"
+            class="px-4 py-2 rounded-full btn-ghost font-mono text-[10px] uppercase tracking-wider shrink-0">
+            Registrar
+          </button>
         </div>
-        <button type="button" onclick="AppFORGE.abrirModalBiometria()"
-          class="px-4 py-2 rounded-full btn-ghost font-mono text-[10px] uppercase tracking-wider">
-          Registrar
-        </button>
+        ${renderCurvaDorada(puntosPeso, 'kg', {
+          gradId: 'goldWavePeso',
+          decimales: 1,
+          rangoAjustado: true,
+          textoVacio: 'Registrá tu peso para ver tu curva de evolución'
+        })}
       </section>
 
       <!-- Historial limpio -->
@@ -2131,22 +2171,39 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
     `;
   }
 
-  function renderCurvaDorada(puntos, unidad = 'kg') {
+  function renderCurvaDorada(puntos, unidad = 'kg', opciones = {}) {
+    const {
+      gradId = 'goldWave',
+      decimales = 0,
+      rangoAjustado = false,
+      textoVacio = 'Anotá tu primer entreno para ver la curva'
+    } = opciones;
+
     if (!puntos.length) {
-      return `<div class="h-32 rounded-xl bg-obsidian/60 border border-dashed hairline flex items-center justify-center text-xs text-sandDim">Anotá tu primer entreno para ver la curva</div>`;
+      return `<div class="h-32 rounded-xl bg-obsidian/60 border border-dashed hairline flex items-center justify-center text-xs text-sandDim text-center px-4">${textoVacio}</div>`;
     }
     const w = 340;
     const h = 125;
     const padX = 28;
     const padY = 22;
     const vals = puntos.map((p) => p.valor);
-    const min = Math.max(0, Math.min(...vals) * 0.88);
-    const max = Math.max(...vals) * 1.1 || 10;
+    const minVal = Math.min(...vals);
+    const maxVal = Math.max(...vals);
+    let min;
+    let max;
+    if (rangoAjustado) {
+      const margen = Math.max(1.2, (maxVal - minVal) * 0.35);
+      min = Math.max(0, minVal - margen);
+      max = maxVal + margen;
+    } else {
+      min = Math.max(0, minVal * 0.88);
+      max = maxVal * 1.1 || 10;
+    }
 
     const coords = puntos.map((p, i) => ({
       ...p,
       x: puntos.length === 1 ? w / 2 : padX + (i / (puntos.length - 1)) * (w - padX * 2),
-      y: h - padY - ((p.valor - min) / Math.max(1, max - min)) * (h - padY * 2)
+      y: h - padY - ((p.valor - min) / Math.max(0.1, max - min)) * (h - padY * 2)
     }));
 
     const line = coords.map((c) => `${c.x},${c.y}`).join(' ');
@@ -2157,32 +2214,33 @@ Creá 4 ejercicios por cada sesión (${diasStr}). Devolvé SOLO JSON puro:
           },${h - padY} Z`
         : '';
 
+    const sufijo = unidad === 'reps' ? 'r' : unidad === 'min' ? 'm' : '';
+
     return `
       <svg viewBox="0 0 ${w} ${h}" class="w-full h-32">
         <defs>
-          <linearGradient id="goldWave" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#D4A56A" stop-opacity="0.32" />
             <stop offset="100%" stop-color="#D4A56A" stop-opacity="0" />
           </linearGradient>
         </defs>
-        ${area ? `<path d="${area}" fill="url(#goldWave)" />` : ''}
+        ${area ? `<path d="${area}" fill="url(#${gradId})" />` : ''}
         ${
           coords.length > 1
             ? `<polyline fill="none" stroke="#D4A56A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${line}" />`
             : ''
         }
         ${coords
-          .map(
-            (c) => `
+          .map((c) => {
+            const valTxt = decimales > 0 ? Number(c.valor).toFixed(decimales) : Math.round(c.valor);
+            return `
           <circle cx="${c.x}" cy="${c.y}" r="4" fill="#F7E2B5" stroke="#060504" stroke-width="1.5" />
-          <text x="${c.x}" y="${c.y - 9}" text-anchor="middle" fill="#F5F2E8" font-size="10" font-family="JetBrains Mono">${Math.round(
-              c.valor
-            )}${unidad === 'reps' ? 'r' : unidad === 'min' ? 'm' : ''}</text>
+          <text x="${c.x}" y="${c.y - 9}" text-anchor="middle" fill="#F5F2E8" font-size="10" font-family="JetBrains Mono">${valTxt}${sufijo}</text>
           <text x="${c.x}" y="${h - 5}" text-anchor="middle" fill="#7A6C54" font-size="9" font-family="JetBrains Mono">${
               c.fecha
             }</text>
-        `
-          )
+        `;
+          })
           .join('')}
       </svg>
     `;
@@ -3676,10 +3734,15 @@ Auditoría inicial: ${JSON.stringify({ puntaje: audit.puntaje, alertas: audit.al
   }
 
   function abrirModalBiometria() {
-    const ultima = state.metricasCorporales[state.metricasCorporales.length - 1] || {
-      pesoCorporalKg: 78.4,
-      porcentajeGrasa: 13.8
+    const ordenadas = [...state.metricasCorporales]
+      .filter((m) => Number(m?.pesoCorporalKg) > 0)
+      .sort((a, b) => new Date(a.fecha) - new Date(b.fecha));
+    const ultima = ordenadas[ordenadas.length - 1] || {
+      pesoCorporalKg: 75.0,
+      porcentajeGrasa: ''
     };
+    const hoyISO = new Date().toISOString().slice(0, 10);
+
     abrirModalHTML(`
       <div class="space-y-5">
         <div class="flex items-center justify-between">
@@ -3701,10 +3764,44 @@ Auditoría inicial: ${JSON.stringify({ puntaje: audit.puntaje, alertas: audit.al
               class="w-full px-4 py-3 rounded-xl bg-obsidian border hairline font-mono text-lg text-ivory focus:outline-none focus:border-gold" />
           </div>
         </div>
+        <div>
+          <label class="font-mono text-[10px] uppercase text-sand block mb-1.5">Fecha</label>
+          <input id="modal-fecha-peso" type="date" value="${hoyISO}"
+            class="w-full px-4 py-2.5 rounded-xl bg-obsidian border hairline font-mono text-sm text-ivory focus:outline-none focus:border-gold" />
+        </div>
         <button type="button" onclick="AppFORGE.guardarBiometriaModal()"
           class="w-full py-3.5 rounded-full btn-gold font-display text-xs font-bold tracking-[0.2em] uppercase">
-          Guardar
+          Guardar registro
         </button>
+        ${
+          ordenadas.length
+            ? `
+            <div class="pt-3 border-t hairline space-y-2">
+              <div class="font-mono text-[9.5px] uppercase tracking-[0.18em] text-sand">Últimos registros</div>
+              <div class="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                ${[...ordenadas]
+                  .reverse()
+                  .map(
+                    (m) => `
+                  <div class="px-3 py-2 rounded-xl bg-obsidian border hairline flex items-center justify-between text-xs">
+                    <div class="font-mono text-ivory">
+                      <span class="text-gold-hi font-semibold">${Number(m.pesoCorporalKg).toFixed(1)} kg</span>
+                      ${m.porcentajeGrasa ? `<span class="text-sand"> · ${m.porcentajeGrasa}%</span>` : ''}
+                      <span class="text-sandDim ml-1.5">${m.fecha}</span>
+                    </div>
+                    <button type="button" onclick="AppFORGE.eliminarBiometria('${m.fecha}', ${Number(m.pesoCorporalKg)})"
+                      class="text-sandDim hover:text-red-300 transition" title="Eliminar registro">
+                      <span class="material-symbols-outlined text-[15px]">delete</span>
+                    </button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+            : ''
+        }
       </div>
     `);
   }
@@ -4143,14 +4240,29 @@ Consulta del atleta: "${pregunta}"`;
   function guardarBiometriaModal() {
     const peso = Number(document.getElementById('modal-peso')?.value);
     const grasa = Number(document.getElementById('modal-grasa')?.value) || 0;
+    const fecha = document.getElementById('modal-fecha-peso')?.value || new Date().toISOString().slice(0, 10);
     if (!peso || peso < 25) return;
-    guardarMetricas([
-      ...state.metricasCorporales,
-      { fecha: new Date().toISOString().slice(0, 10), pesoCorporalKg: peso, porcentajeGrasa: grasa }
-    ]);
+
+    const filtradas = state.metricasCorporales.filter((m) => m.fecha !== fecha);
+    const actualizadas = [...filtradas, { fecha, pesoCorporalKg: +peso.toFixed(1), porcentajeGrasa: grasa }].sort(
+      (a, b) => new Date(a.fecha) - new Date(b.fecha)
+    );
+    guardarMetricas(actualizadas);
     cerrarModal();
     renderizar();
-    mostrarToastRecalibro('BIOMETRÍA ACTUALIZADA', `Peso registrado: ${peso} kg.`);
+    mostrarToastRecalibro('BIOMETRÍA ACTUALIZADA', `Peso registrado: ${peso.toFixed(1)} kg (${fecha}).`);
+  }
+
+  function eliminarBiometria(fecha, peso) {
+    const idx = state.metricasCorporales.findIndex(
+      (m) => m.fecha === fecha && Number(m.pesoCorporalKg) === Number(peso)
+    );
+    if (idx === -1) return;
+    const copia = [...state.metricasCorporales];
+    copia.splice(idx, 1);
+    guardarMetricas(copia);
+    renderizar();
+    abrirModalBiometria();
   }
 
   async function eliminarSesion(idx) {
@@ -4427,6 +4539,7 @@ Consulta del atleta: "${pregunta}"`;
     instalarAppPWA,
     abrirModalBiometria,
     guardarBiometriaModal,
+    eliminarBiometria,
     cerrarModal,
     eliminarSesion,
     cambiarPasoDisco,
